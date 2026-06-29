@@ -1,0 +1,348 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ───────────────────────────────────────────────────────────────────
+
+enum UserRole {
+  SUPER_ADMIN
+  ADMIN
+  CASHIER
+}
+
+enum PaymentMethod {
+  CASH
+  CARD
+  DIGITAL_WALLET
+  CREDIT
+}
+
+enum SaleStatus {
+  COMPLETED
+  REFUNDED
+  PARTIAL_REFUND
+  VOIDED
+}
+
+enum InventoryAction {
+  PURCHASE
+  SALE
+  ADJUSTMENT
+  RETURN
+  DAMAGE
+}
+
+enum SubscriptionPlan {
+  FREE
+  STARTER
+  PROFESSIONAL
+  ENTERPRISE
+}
+
+// ─── Tenant / SaaS Layer ─────────────────────────────────────────────────────
+
+model Organization {
+  id               String           @id @default(uuid())
+  name             String
+  slug             String           @unique
+  subscriptionPlan SubscriptionPlan @default(FREE)
+  subscriptionEnds DateTime?
+  isActive         Boolean          @default(true)
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+
+  stores           Store[]
+  users            User[]
+
+  @@map("organizations")
+}
+
+model Store {
+  id             String   @id @default(uuid())
+  organizationId String
+  name           String
+  address        String?
+  phone          String?
+  email          String?
+  taxRate        Decimal  @default(0) @db.Decimal(5, 2)
+  currency       String   @default("USD")
+  receiptFooter  String?
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization   Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  users          UserStore[]
+  products       Product[]
+  categories     Category[]
+  sales          Sale[]
+  suppliers      Supplier[]
+  inventoryLogs  InventoryLog[]
+  customers      Customer[]
+
+  @@map("stores")
+}
+
+// ─── Users ───────────────────────────────────────────────────────────────────
+
+model User {
+  id             String   @id @default(uuid())
+  organizationId String
+  email          String   @unique
+  password       String
+  name           String
+  role           UserRole @default(CASHIER)
+  pin            String?  // 4-digit PIN for quick cashier login
+  isActive       Boolean  @default(true)
+  lastLoginAt    DateTime?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization   Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  stores         UserStore[]
+  sales          Sale[]
+  refreshTokens  RefreshToken[]
+
+  @@map("users")
+}
+
+model UserStore {
+  userId    String
+  storeId   String
+  isPrimary Boolean @default(false)
+
+  user      User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  store     Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@id([userId, storeId])
+  @@map("user_stores")
+}
+
+model RefreshToken {
+  id        String   @id @default(uuid())
+  userId    String
+  token     String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user      User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("refresh_tokens")
+}
+
+// ─── Products & Inventory ────────────────────────────────────────────────────
+
+model Category {
+  id        String   @id @default(uuid())
+  storeId   String
+  name      String
+  color     String?
+  icon      String?
+  sortOrder Int      @default(0)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  store     Store     @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  products  Product[]
+
+  @@unique([storeId, name])
+  @@map("categories")
+}
+
+model Product {
+  id             String   @id @default(uuid())
+  storeId        String
+  categoryId     String?
+  name           String
+  description    String?
+  sku            String?
+  barcode        String?
+  price          Decimal  @db.Decimal(10, 2)
+  costPrice      Decimal? @db.Decimal(10, 2)
+  taxRate        Decimal  @default(0) @db.Decimal(5, 2)
+  stock          Int      @default(0)
+  lowStockAlert  Int      @default(10)
+  unit           String   @default("pcs")
+  imageUrl       String?
+  isActive       Boolean  @default(true)
+  trackInventory Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  store          Store          @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  category       Category?      @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  saleItems      SaleItem[]
+  inventoryLogs  InventoryLog[]
+  purchaseItems  PurchaseItem[]
+
+  @@unique([storeId, barcode])
+  @@unique([storeId, sku])
+  @@map("products")
+}
+
+// ─── Customers ───────────────────────────────────────────────────────────────
+
+model Customer {
+  id        String   @id @default(uuid())
+  storeId   String
+  name      String
+  phone     String?
+  email     String?
+  address   String?
+  points    Int      @default(0)
+  credit    Decimal  @default(0) @db.Decimal(10, 2)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  store     Store  @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  sales     Sale[]
+
+  @@map("customers")
+}
+
+// ─── Sales ───────────────────────────────────────────────────────────────────
+
+model Sale {
+  id             String      @id @default(uuid())
+  storeId        String
+  cashierId      String
+  customerId     String?
+  invoiceNumber  String
+  subtotal       Decimal     @db.Decimal(10, 2)
+  discountAmount Decimal     @default(0) @db.Decimal(10, 2)
+  discountType   String?     // 'percentage' | 'fixed'
+  taxAmount      Decimal     @default(0) @db.Decimal(10, 2)
+  total          Decimal     @db.Decimal(10, 2)
+  amountPaid     Decimal     @db.Decimal(10, 2)
+  changeAmount   Decimal     @default(0) @db.Decimal(10, 2)
+  status         SaleStatus  @default(COMPLETED)
+  notes          String?
+  offlineId      String?     // Client-generated ID for offline sync
+  syncedAt       DateTime?
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+
+  store          Store        @relation(fields: [storeId], references: [id])
+  cashier        User         @relation(fields: [cashierId], references: [id])
+  customer       Customer?    @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  items          SaleItem[]
+  payments       Payment[]
+  refunds        Refund[]
+
+  @@unique([storeId, invoiceNumber])
+  @@map("sales")
+}
+
+model SaleItem {
+  id         String  @id @default(uuid())
+  saleId     String
+  productId  String
+  name       String  // Snapshot at time of sale
+  price      Decimal @db.Decimal(10, 2)
+  quantity   Int
+  discount   Decimal @default(0) @db.Decimal(10, 2)
+  taxRate    Decimal @default(0) @db.Decimal(5, 2)
+  taxAmount  Decimal @default(0) @db.Decimal(10, 2)
+  total      Decimal @db.Decimal(10, 2)
+
+  sale       Sale    @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  product    Product @relation(fields: [productId], references: [id])
+
+  @@map("sale_items")
+}
+
+model Payment {
+  id        String        @id @default(uuid())
+  saleId    String
+  method    PaymentMethod
+  amount    Decimal       @db.Decimal(10, 2)
+  reference String?       // Card last 4, transaction ID, etc.
+  createdAt DateTime      @default(now())
+
+  sale      Sale @relation(fields: [saleId], references: [id], onDelete: Cascade)
+
+  @@map("payments")
+}
+
+model Refund {
+  id        String   @id @default(uuid())
+  saleId    String
+  amount    Decimal  @db.Decimal(10, 2)
+  reason    String?
+  createdAt DateTime @default(now())
+
+  sale      Sale @relation(fields: [saleId], references: [id])
+
+  @@map("refunds")
+}
+
+// ─── Inventory & Purchasing ───────────────────────────────────────────────────
+
+model Supplier {
+  id        String   @id @default(uuid())
+  storeId   String
+  name      String
+  email     String?
+  phone     String?
+  address   String?
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  store     Store      @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  purchases Purchase[]
+
+  @@map("suppliers")
+}
+
+model Purchase {
+  id           String   @id @default(uuid())
+  supplierId   String
+  referenceNo  String?
+  totalAmount  Decimal  @db.Decimal(10, 2)
+  notes        String?
+  createdAt    DateTime @default(now())
+
+  supplier     Supplier       @relation(fields: [supplierId], references: [id])
+  items        PurchaseItem[]
+
+  @@map("purchases")
+}
+
+model PurchaseItem {
+  id         String  @id @default(uuid())
+  purchaseId String
+  productId  String
+  quantity   Int
+  costPrice  Decimal @db.Decimal(10, 2)
+  total      Decimal @db.Decimal(10, 2)
+
+  purchase   Purchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  product    Product  @relation(fields: [productId], references: [id])
+
+  @@map("purchase_items")
+}
+
+model InventoryLog {
+  id          String          @id @default(uuid())
+  storeId     String
+  productId   String
+  action      InventoryAction
+  quantity    Int
+  balanceBefore Int
+  balanceAfter  Int
+  referenceId String?         // Sale ID, Purchase ID, etc.
+  notes       String?
+  createdAt   DateTime        @default(now())
+
+  store       Store   @relation(fields: [storeId], references: [id])
+  product     Product @relation(fields: [productId], references: [id])
+
+  @@map("inventory_logs")
+}
