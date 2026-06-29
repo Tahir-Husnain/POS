@@ -66,7 +66,7 @@ pos-system/
 ### 1. Clone & Install
 
 ```bash
-git clone https://github.com/your-org/pos-system.git
+https://github.com/Tahir-Husnain/POS.git
 cd pos-system
 
 # Install all dependencies
